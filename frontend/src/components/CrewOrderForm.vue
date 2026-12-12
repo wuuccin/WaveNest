@@ -1,49 +1,127 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api/client'
 import { DEMO_CARGO_TYPES } from '../api/cargoTypes'
 import { useOrderStore } from '../stores'
-const props=defineProps({source:{type:String,required:true},guided:{type:Boolean,default:false}})
-const emit=defineEmits(['created'])
-const orders=useOrderStore(),busy=ref(false),message=ref('')
-const form=reactive({shipId:import.meta.env.VITE_SIM_SHIP_MMSI || '123456789',goods:'',weightKg:2,urgency:'普通'})
-const options=ref([]),loading=ref(false),loadError=ref('')
-const submitDisabled=computed(()=>busy.value||loading.value||Boolean(loadError.value)||!options.value.length||!form.goods)
-async function loadCargoTypes(){
-  loadError.value=''
-  if(props.source!=='live'){ options.value=[...DEMO_CARGO_TYPES]; return }
-  loading.value=true
-  try{
-    const response=await api.cargoTypes()
-    options.value=Array.isArray(response?.cargoTypes)?[...response.cargoTypes]:[]
-    if(!options.value.length)loadError.value='当前没有可配送的品类，请稍后重试'
-  }catch(e){ options.value=[]; loadError.value=`配送品类加载失败：${e.message}` }
-  finally{ loading.value=false }
+
+const props = defineProps({ source: { type: String, default: 'live' } })
+const emit = defineEmits(['created'])
+const orders = useOrderStore()
+const busy = ref(false)
+const message = ref('')
+const result = ref(null)
+const form = reactive({
+  shipId: import.meta.env.VITE_SIM_SHIP_MMSI || '123456789',
+  goods: '',
+  weightKg: 2,
+  urgency: '普通',
+  expected: ''
+})
+const options = ref([])
+const loading = ref(false)
+const loadError = ref('')
+
+const submitDisabled = computed(() => busy.value || loading.value || Boolean(loadError.value) || !options.value.length || !form.goods)
+
+async function loadCargoTypes() {
+  loadError.value = ''
+  if (props.source !== 'live') { options.value = [...DEMO_CARGO_TYPES]; return }
+  loading.value = true
+  try {
+    const response = await api.cargoTypes()
+    options.value = Array.isArray(response?.cargoTypes) ? [...response.cargoTypes] : []
+    if (!options.value.length) loadError.value = '当前没有可配送的品类，请稍后重试'
+  } catch (error) {
+    options.value = []
+    loadError.value = `配送品类加载失败：${error.message}`
+  } finally {
+    loading.value = false
+  }
 }
-function validateSelection(){
-  if(form.goods&&!options.value.includes(form.goods))form.goods=''
+
+async function submit() {
+  if (submitDisabled.value) return
+  busy.value = true
+  message.value = ''
+  result.value = null
+  try {
+    if (!Number.isFinite(Number(form.weightKg)) || Number(form.weightKg) <= 0 || Number(form.weightKg) > 30) throw new Error('重量应在 0 到 30 kg 之间')
+    if (!/^\d{9}$/.test(form.shipId)) throw new Error('船舶 MMSI 应为 9 位数字')
+    if (!options.value.includes(form.goods)) throw new Error('请选择当前可配送的品类')
+    const body = {
+      shipMmsi: form.shipId,
+      goodsWeight: Number(form.weightKg),
+      goodsType: form.goods,
+      priority: ({ 普通: 'NORMAL', 紧急: 'URGENT', 特急: 'EMERGENCY' })[form.urgency]
+    }
+    if (form.expected) {
+      const ts = new Date(form.expected).getTime()
+      if (Number.isFinite(ts)) body.expectedTimeMs = ts
+    }
+    const response = await api.createOrder(body)
+    if (response?.accepted === false) throw new Error(response.message || response.reasonCode || '订单未受理')
+    result.value = response
+    message.value = `订单 ${response.orderId} 已由服务端受理`
+    orders.snapshot(await api.orders())
+    emit('created', { ...response, goodsType: form.goods })
+  } catch (error) {
+    message.value = error.message
+  } finally {
+    busy.value = false
+  }
 }
-async function retryCargoTypes(){
-  await loadCargoTypes()
-  validateSelection()
-}
-watch(()=>props.source,async()=>{ await loadCargoTypes(); validateSelection() },{immediate:true})
-async function submit(){
-  if(submitDisabled.value)return
-  busy.value=true;message.value=''
-  try{
-    if(!Number.isFinite(Number(form.weightKg))||Number(form.weightKg)<=0||Number(form.weightKg)>30)throw new Error('重量应在 0-30 kg 之间')
-    if(!/^\d{9}$/.test(form.shipId))throw new Error('船舶 MMSI 应为 9 位数字')
-    if(!options.value.includes(form.goods))throw new Error('请选择当前可配送的品类')
-    const body={shipMmsi:form.shipId,goodsWeight:Number(form.weightKg),goodsType:form.goods,priority:({普通:'NORMAL',紧急:'URGENT',特急:'EMERGENCY'})[form.urgency]}
-    const order=props.source==='live'?await api.createOrder(body):{
-      orderId:`LOCAL-${Date.now()}`,orderStatus:'待受理',eventTs:Date.now(),stateVersion:1,
-      waitReason:null,wakeEtaTs:null,emergencyLandingPoint:null,handoverPhase:null,...body}
-    if (props.source==='live' && order.accepted === false) throw new Error(order.message || order.reasonCode || '订单未受理')
-    if(props.source==='live')orders.snapshot(await api.orders());else orders.apply(order)
-    message.value=`订单 ${order.orderId} 已${props.source==='live'?'由服务接收':'加入本地演示'}`;emit('created',props.source==='live'?{...order,goodsType:form.goods}:order)
-  }catch(e){message.value=e.message}
-  finally{busy.value=false}
-}
+
+onMounted(loadCargoTypes)
 </script>
-<template><form class="crew-form" @submit.prevent="submit"><div class="section-heading">填写配送需求 <span class="eyebrow">NEW ORDER</span></div><p class="form-explainer">{{ source === 'live' ? '填写目标船和配送品类。提交后由后端完成基本校验并创建订单；启用演示服务时，后续配送状态为仿真记录。货物所在的机巢由系统在下单时选定，提交后可在订单进展处查看。' : '填写目标船和配送品类。此模式在本地创建样例订单，不提交后端。' }}</p><label>目标船舶 MMSI（9 位数字）<input v-model.trim="form.shipId" required maxlength="9" inputmode="numeric" pattern="[0-9]{9}"/></label><div class="crew-form-row"><label>配送品类<select v-model="form.goods" required :disabled="loading||Boolean(loadError)||!options.length"><option value="" disabled>请选择配送品类</option><option v-for="item in options" :key="item" :value="item">{{ item }}</option></select></label><label>物资重量（kg）<input v-model.number="form.weightKg" required type="number" min="0.1" max="30" step="0.1"/></label></div><label>紧急程度<select v-model="form.urgency"><option>普通</option><option>紧急</option><option>特急</option></select></label><p v-if="loading" class="action-feedback" role="status">正在读取当前可配送的品类</p><p v-if="loadError" class="action-feedback" role="alert">{{ loadError }} <button type="button" class="button-quiet" @click="retryCargoTypes">重试</button></p><button class="button-primary crew-button" type="submit" :disabled="submitDisabled">{{ busy?'提交中':guided?'创建订单，开始演示 →':'提交配送订单 →' }}</button><p v-if="message" class="action-feedback" role="status">{{ message }}</p></form></template>
+
+<template>
+  <form class="wn-order-form" @submit.prevent="submit">
+    <div class="wn-form-grid">
+      <label class="wn-field">
+        <span>目标船舶 MMSI</span>
+        <input v-model.trim="form.shipId" required maxlength="9" inputmode="numeric" pattern="[0-9]{9}" placeholder="9 位数字" />
+        <small>船舶 AIS 九位识别码，系统按该船当前预测位置计算会面点。</small>
+      </label>
+      <label class="wn-field">
+        <span>配送品类</span>
+        <select v-model="form.goods" required :disabled="loading || Boolean(loadError) || !options.length">
+          <option value="" disabled>{{ loading ? '正在读取品类…' : '请选择配送品类' }}</option>
+          <option v-for="item in options" :key="item" :value="item">{{ item }}</option>
+        </select>
+        <small v-if="loadError" class="wn-field-error">{{ loadError }}</small>
+        <small v-else>只列出后端当前允许承运的品类，选不到就一定不会被受理。</small>
+      </label>
+      <label class="wn-field">
+        <span>物资重量（kg）</span>
+        <input v-model.number="form.weightKg" required type="number" min="0.1" max="30" step="0.1" />
+        <small>单笔订单不超过 30 kg。</small>
+      </label>
+      <label class="wn-field">
+        <span>紧急程度</span>
+        <select v-model="form.urgency">
+          <option>普通</option>
+          <option>紧急</option>
+          <option>特急</option>
+        </select>
+        <small>优先级会影响派单排序，不影响安全校验。</small>
+      </label>
+      <label class="wn-field wn-field-wide">
+        <span>期望送达时间（可选）</span>
+        <input v-model="form.expected" type="datetime-local" />
+        <small>不填写时由系统按下单时刻与预计送达时长计算截止时间。</small>
+      </label>
+    </div>
+
+    <div class="wn-form-actions">
+      <button type="submit" class="wn-btn primary" :disabled="submitDisabled">{{ busy ? '正在提交…' : '提交配送订单' }}</button>
+      <button v-if="loadError" type="button" class="wn-btn ghost" @click="loadCargoTypes">重试读取品类</button>
+    </div>
+
+    <p v-if="message" class="wn-feedback" :class="result ? 'ok' : 'warn'" role="status">{{ message }}</p>
+    <div v-if="result" class="wn-order-result">
+      <div><span>订单号</span><strong>{{ result.orderId }}</strong></div>
+      <div><span>受理状态</span><strong>{{ result.order?.orderStatus || '已受理' }}</strong></div>
+      <div><span>等待原因</span><strong>{{ result.waitReason || '无' }}</strong></div>
+    </div>
+  </form>
+</template>

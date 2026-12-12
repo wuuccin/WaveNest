@@ -45,9 +45,12 @@ export const api = {
   injectUavOfftrack: ({ uavId, deviationM, bearingDeg }) => request(`/sim/uav/offtrack?${new URLSearchParams({ uavId, deviationM: String(deviationM), bearingDeg: String(bearingDeg) })}`, { method: 'POST' }),
   injectUavBattery: ({ uavId, percent }) => request(`/sim/uav/battery?${new URLSearchParams({ uavId, percent: String(percent) })}`, { method: 'POST' }),
   clearUavInjections: (uavId) => request(`/sim/uav/injections${uavId ? `?${new URLSearchParams({ uavId })}` : ''}`, { method: 'DELETE' }),
-  tasks: () => request('/api/monitor/tasks'),
+  tasks: () => request('/api/monitor/tasks?size=200'),
   records: taskId => request(`/api/monitor/tasks/${encodeURIComponent(taskId)}/records`),
   stats: () => request('/api/monitor/statistics'),
+  // 飞行记录仓的真实样本统计：flights / samples / imputedSamples。
+  // 运行概览用它展示遥测完整度，不在这里推算「预测误差」这类没有数据源的指标。
+  replayStatistics: () => request('/api/replay/statistics'),
   // 预测看台（阶段二 1）：路径统一收敛到 api/prediction.js 的 PATHS，
   // 这里只做薄封装——契约一改只动那张表，不在这里留第二份字面量。
   predictionList: (signal) => request(PATHS.list, { ...(signal ? { signal } : {}) }),

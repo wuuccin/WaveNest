@@ -16,7 +16,56 @@ import { missionPosition } from '../realtime/missionPosition'
 import { drawWeatherScale } from '../layers/weatherScaleLayer'
 import { resolveThresholds } from '../api/weather'
 
-const props = defineProps({ comparison: { type: Object, default: null }, branchRoute: { type: Object, default: null }, focusRoute: { type: Boolean, default: false }, droneId: { type: String, default: '' }, orderId: { type: String, default: '' }, connectionError: { type: String, default: '' } })
+const props = defineProps({
+  comparison: { type: Object, default: null },
+  branchRoute: { type: Object, default: null },
+  focusRoute: { type: Boolean, default: false },
+  droneId: { type: String, default: '' },
+  orderId: { type: String, default: '' },
+  connectionError: { type: String, default: '' },
+  /** console 调度台／crew 船员端／replay 回放 */
+  mode: { type: String, default: 'console' },
+  /** 图层开关：只在 console 生效，crew 一律精简为位置层 */
+  layers: {
+    type: Object,
+    default: () => ({ prediction: true, plan: true, fleet: true, airspace: true, alerts: true, meeting: true, nests: true })
+  },
+  /** 预测点显示口径：full 全部预测点／current 仅当前阶段／none 不显示 */
+  predictionMode: { type: String, default: 'current' },
+  followOrder: { type: Boolean, default: false }
+})
+const emit = defineEmits(['select'])
+const selectedEntity = ref(null)
+const limit = key => props.mode === 'crew' ? false : (props.layers?.[key] !== false)
+const cockpit = computed(() => props.mode === 'console')
+function onEntitySelect(entity) {
+  selectedEntity.value = entity || null
+}
+const entityFields = computed(() => {
+  const entity = selectedEntity.value
+  if (!entity) return []
+  const { kind, data } = entity
+  if (kind === 'ship') return [
+    ['船舶', data.shipName || data.mmsi || '未记录'],
+    ['MMSI', data.mmsi || '未记录'],
+    ['预测点数', Array.isArray(data.points) ? `${data.points.length} 个` : '未记录'],
+    ['置信半轴', Number.isFinite(data.cov?.sigmaAlong) ? `±${Math.round(2 * data.cov.sigmaAlong)} / ±${Math.round(2 * data.cov.sigmaCross)} m` : '未记录']
+  ]
+  if (kind === 'drone') return [
+    ['无人机', data.uavId || '未记录'],
+    ['飞行阶段', data.flightPhase || data.phase || '未记录'],
+    ['剩余电量', Number.isFinite(data.battery) ? `${Math.round(data.battery)}%` : '未记录'],
+    ['当前订单', data.activeOrderId || '未记录']
+  ]
+  if (kind === 'meeting') return [
+    ['会面点', Number.isFinite(data.lon) ? `${data.lon.toFixed(5)}°E，${data.lat.toFixed(5)}°N` : '未记录'],
+    ['锁定状态', data.locked ? '已锁定' : '动态评估中'],
+    ['关联订单', data.orderId || props.orderId || '未记录'],
+    ['数据版本', data.stateVersion ?? data.version ?? '未记录']
+  ]
+  return []
+})
+
 const ship = useShipStore(), drone = useDroneStore(), order = useOrderStore(), alert = useAlertStore(), nest = useNestStore(), fleet = useFleetStore(), airspace = useAirspaceStore(), prediction = usePredictionStore(), planTrack = usePlanTrackStore()
 const weather = useWeatherStore()
 const selectedShip = computed(() => ship.byId[ship.selectedMmsi] || null)
@@ -27,7 +76,7 @@ let resizeObserver = null
 let lastOverlaidMmsi = ''
 // 规划航迹（阶段二 2）：独立图层组，清它不碰预测组——共用 group 时 clearLayers() 会误伤别人的线。
 let lastPlanOrderId = ''
-let activeBaseLayer = null, activeBaseType = 'imagery', fallbackLayer = null
+let activeBaseLayer = null, activeBaseType = 'vector', fallbackLayer = null
 let tileFailure = false, fallbackTimer = null, baseLayerControl = null
 const valid = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon)
 const visibleDrone = computed(() => props.droneId ? (drone.byId[props.droneId] || null) : drone.current)
@@ -276,25 +325,57 @@ const update = () => {
   if (!map) return
   drawComparison()
   shipGroup.clearLayers()
-  for (const vessel of ship.ships) drawShip(map, shipGroup, vessel, ship.tracks[vessel.mmsi] || [], debugEnabled, false)
-  drawMeeting(map, meetingGroup, order.rendezvous)
+  const shipPrediction = props.mode === 'crew' || !limit('prediction')
+    ? 'none'
+    : (props.predictionMode === 'full' ? 'full' : 'current')
+  for (const vessel of ship.ships) {
+    drawShip(map, shipGroup, vessel, ship.tracks[vessel.mmsi] || [], debugEnabled, false, {
+      prediction: shipPrediction,
+      onSelect: onEntitySelect
+    })
+  }
+  if (props.mode !== 'crew' && limit('meeting')) drawMeeting(map, meetingGroup, order.rendezvous, { onSelect: onEntitySelect })
+  else meetingGroup.clearLayers()
   droneGroup.clearLayers()
-  for (const aircraft of visibleDrones.value) drawDrone(map, droneGroup, positionedAircraft(aircraft), aircraft.activeOrderId || '', debugEnabled, false)
-  drawNests(nestGroup, displayNests.value, assessment.value, debugEnabled)
-  drawFleet(fleetGroup, fleet.items, displayNests.value)
-  drawStaticFeatures(staticGroup, displayAirspace.value)
-  drawWeatherScale(weatherGroup, weather.points, resolveThresholds(), { worst: weather.worstPoint })
+  for (const aircraft of visibleDrones.value) {
+    drawDrone(map, droneGroup, positionedAircraft(aircraft), aircraft.activeOrderId || '', debugEnabled, false, { onSelect: onEntitySelect })
+  }
+  if (props.mode !== 'crew' && limit('nests')) drawNests(nestGroup, displayNests.value, assessment.value, debugEnabled)
+  else nestGroup.clearLayers()
+  if (props.mode !== 'crew' && limit('fleet')) drawFleet(fleetGroup, fleet.items, displayNests.value)
+  else fleetGroup.clearLayers()
+  if (props.mode !== 'crew' && limit('airspace')) drawStaticFeatures(staticGroup, displayAirspace.value)
+  else staticGroup.clearLayers()
+  if (props.mode !== 'crew') drawWeatherScale(weatherGroup, weather.points, resolveThresholds(), { worst: weather.worstPoint })
+  else weatherGroup.clearLayers()
   drawBranchRoute()
-  drawAlerts(map, alertGroup, alert.items, order.orders, visibleDrone.value, selectedShip.value)
-  drawPredictionOverlay()
-  drawPlanTrackOverlay()
-  const rawPoints = (props.focusRoute
-    ? [selectedShip.value, visibleDrone.value, order.rendezvous, previousMeeting.value, ...(props.branchRoute?.points || [])]
-    : [selectedShip.value, ...(selectedShip.value?.points || []), visibleDrone.value,
-      ...(visibleDrone.value?.segments || []).flatMap(segment => segment.points || []), order.rendezvous,
-      props.comparison?.ship, ...(props.comparison?.ship?.points || []), previousMeeting.value,
-      ...(props.branchRoute?.points || [])]).filter(valid)
+  if (props.mode !== 'crew' && limit('alerts')) drawAlerts(map, alertGroup, alert.items, order.orders, visibleDrone.value, selectedShip.value)
+  else alertGroup.clearLayers()
+  if (props.mode !== 'crew' && limit('prediction')) drawPredictionOverlay()
+  else clearPredictionTrack(predictionGroup)
+  if (props.mode !== 'crew' && limit('plan')) drawPlanTrackOverlay()
+  else clearPlanTrack(planTrackGroup)
+  if (props.followOrder) focusOrder()
 }
+
+/** 把视野拉到当前任务的关键实体上；无有效实体时回到作业区全景。 */
+function focusOrder() {
+  if (!map) return
+  const points = [selectedShip.value, visibleDrone.value, order.rendezvous, props.comparison?.meeting]
+    .filter(valid)
+    .map(point => systemMapPoint(point))
+  if (!points.length) { fitServiceArea(); return }
+  if (points.length === 1) { map.panTo([points[0].lat, points[0].lon], { animate: false }); return }
+  map.fitBounds(L.latLngBounds(points.map(point => [point.lat, point.lon])).pad(.25), {
+    padding: [36, 36], maxZoom: 15, animate: false
+  })
+}
+
+function fitAll() {
+  fitServiceArea()
+}
+defineExpose({ fitAll, focusOrder })
+
 
 function fitServiceArea() {
   const corners = [
@@ -314,7 +395,7 @@ onMounted(() => {
     map.attributionControl.addAttribution('© 国家地理信息公共服务平台 · 天地图')
     baseLayers.imagery = createBaseLayer('img', '卫星影像')
     baseLayers.vector = createBaseLayer('vec', '矢量底图')
-    setBaseLayer('imagery')
+    setBaseLayer('vector')
   } else showOfflineBase()
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   comparisonGroup = L.layerGroup().addTo(map)
@@ -331,6 +412,7 @@ onMounted(() => {
   fleetGroup = L.layerGroup().addTo(map)
   installBaseLayerControl()
   fitServiceArea()
+  map.on('click', () => onEntitySelect(null))
   map.on('resize', () => { map.invalidateSize(); fitServiceArea() })
   if (debugEnabled) map.on('click', pickMapPoint)
   update()
@@ -356,61 +438,53 @@ onMounted(() => {
 watch([() => ship.byId, () => ship.tracks, () => drone.byId, () => selectedShip.value, () => selectedTrack.value, () => visibleDrone.value, () => order.rendezvous, () => alert.items.length,
   () => order.previousRendezvous, () => order.orders, () => props.comparison, () => props.branchRoute, () => props.droneId, () => props.orderId, () => nest.items,
   () => fleet.items, () => airspace.items, () => weather.byPoint, () => prediction.overlay,
-  () => planTrack.byOrder, () => planTrack.highlightKind], update, { deep: true })
+  () => planTrack.byOrder, () => planTrack.highlightKind,
+  () => props.layers, () => props.predictionMode, () => props.mode, () => props.followOrder], update, { deep: true })
 onUnmounted(() => { clearTimeout(fallbackTimer); resizeObserver?.disconnect(); resizeObserver = null; if (map && debugEnabled) map.off('click', pickMapPoint); cancelFit(); map?.remove(); map = null; activeBaseLayer = null; fallbackLayer = null; baseLayerControl = null; predictionGroup = null; planTrackGroup = null; lastOverlaidMmsi = ''; lastPlanOrderId = '' })
 </script>
 
 <template>
-  <div class="map-view" :class="{ 'is-comparison': hasComparison }">
-    <div v-if="hasComparison && meetingShiftKm !== null" class="map-change-summary">
-      <div><span>更新前会面点</span><strong>{{ previousMeeting.lon.toFixed(3) }}°E，{{ previousMeeting.lat.toFixed(3) }}°N</strong></div>
-      <b>→</b>
-      <div><span>更新后的候选会面点</span><strong>{{ order.rendezvous.lon.toFixed(3) }}°E，{{ order.rendezvous.lat.toFixed(3) }}°N</strong></div>
-      <em>位置变化约 {{ meetingShiftKm }} km</em>
-    </div>
-    <div v-if="mapDataNotice" class="map-data-notice" role="status">{{ mapDataNotice }}</div>
-    <div class="map-guide" aria-label="地图图例">
-      <span><i class="map-symbol map-symbol-ship">船</i> 船舶当前位置</span>
-      <span><i class="map-symbol map-symbol-drone">✈</i> 无人机当前位置</span>
-      <span><i class="map-symbol map-symbol-meeting">◎</i> 当前会面点</span>
-      <span><i class="map-line map-line-actual"></i> 船舶实测轨迹</span>
-      <span><i class="map-line map-line-ship"></i> 船舶预测轨迹</span>
-      <span><i class="map-symbol map-symbol-ellipse">◯</i> 常驻船舶层椭圆</span>
-      <span v-if="prediction.overlay"><i class="map-symbol map-symbol-ellipse-overlay">◯</i> 预测看台层椭圆</span>
-      <span><i class="map-line map-line-drone"></i> 无人机去程</span>
-      <span><i class="map-line map-line-handover"></i> 末段交接</span>
-      <span><i class="map-line map-line-return"></i> 无人机返航</span>
-      <span v-if="hasComparison"><i class="map-line map-line-before"></i> 变向前预测航迹</span>
-      <span v-if="hasComparison"><i class="map-symbol map-symbol-before">×</i> 原会面点</span>
-      <span v-if="hasComparison"><i class="map-line map-line-change"></i> 会面点变化</span>
-      <span v-if="displayNests.length"><i class="map-symbol map-symbol-nest">⌂</i> 后端机巢</span>
-      <span v-if="fleet.items.length"><i class="map-symbol map-symbol-fleet">机</i> 后端机队</span>
-      <span v-if="displayAirspace.some(item => item.kind === 'bridge')"><i class="map-symbol map-symbol-bridge">桥</i> 桥梁净空</span>
-      <span v-if="displayAirspace.some(item => item.kind === 'waterway') || displayAirspace.filter(item => item.kind === 'bridge').length >= 2"><i class="map-line map-line-waterway"></i> 航道参考</span>
-      <span v-if="displayAirspace.some(item => ['forbidden', 'no_fly', '禁飞区'].includes(item.kind))">▧ 禁飞区样例</span>
-      <span v-if="branchRoute"><i class="map-line" :class="branchRoute.type === 'continue' ? 'map-line-continue' : 'map-line-abandon'"></i> {{ branchRoute.type === 'continue' ? '原机改道续送' : '原机带货返航' }}</span>
-      <span v-if="prediction.overlay"><i class="map-line" :class="prediction.overlay.premise === 'VALID' ? 'map-line-ship' : 'map-line-change'"></i> 预测看台 · {{ prediction.overlay.mmsi }}</span>
-      <span v-if="planTrack.count"><i class="map-line map-line-plan-transfer"></i> 空机转场</span>
-      <span v-if="planTrack.count"><i class="map-line map-line-plan-outbound"></i> 计划去程</span>
-      <span v-if="planTrack.count"><i class="map-line map-line-plan-terminal"></i> 计划末段交接</span>
-      <span v-if="planTrack.count"><i class="map-line map-line-plan-return"></i> 计划返程</span>
-      <span class="map-guide-note">船舶预测轨迹按台账中心线与航向外推绘制，相邻台账点弦线与外推段都没有岸线、江心洲水面矢量约束。</span>
-    </div>
+  <div class="map-view" :class="{ 'is-comparison': hasComparison, 'map-view-crew': mode === 'crew' }">
     <div class="map-shell">
       <div id="operations-map"></div>
+
+      <div class="wn-map-legend" aria-label="地图图例">
+        <span><i class="wn-legend-dot ship"></i>船舶</span>
+        <span><i class="wn-legend-dot drone"></i>无人机</span>
+        <span v-if="mode !== 'crew' && limit('meeting')"><i class="wn-legend-dot meeting"></i>会面点</span>
+        <span v-if="mode !== 'crew' && limit('nests')"><i class="wn-legend-dot nest"></i>机巢</span>
+        <span v-if="mode !== 'crew' && limit('prediction')"><i class="wn-legend-line"></i>当前预测点</span>
+        <span v-if="mode !== 'crew' && limit('alerts')"><i class="wn-legend-dot alarm"></i>告警</span>
+      </div>
+
+      <section v-if="selectedEntity" class="wn-entity-card" aria-label="地图实体详情" @click.stop>
+        <header>
+          <strong>{{ selectedEntity.kind === 'ship' ? '船舶详情' : selectedEntity.kind === 'drone' ? '无人机详情' : '会面点详情' }}</strong>
+          <button type="button" aria-label="关闭详情" @click="onEntitySelect(null)">×</button>
+        </header>
+        <dl>
+          <template v-for="[label, value] in entityFields" :key="label">
+            <dt>{{ label }}</dt><dd>{{ value }}</dd>
+          </template>
+        </dl>
+      </section>
+
       <div class="map-caption"><span class="live-dot"></span>{{ hasComparison ? '会面点更新前后对照' : `赣江南昌段 · ${tileCaption}` }}</div>
-      <div class="map-scale">系统与底图：CGCS2000 / WGS-84<br>桥梁示意标按影像桥面标定，道路名称来自天地图注记瓦片</div>
-      <div v-if="connectionError" class="map-connection-state" role="status"><strong>实时服务暂时断开</strong><span>地图界面仍可操作，实时业务要素已清空；服务恢复后会自动重连。</span></div>
-      <section v-if="debugEnabled" class="map-pick-tool" aria-label="开发取点工具" @click.stop @dblclick.stop @mousedown.stop>
-        <strong>开发取点 · 系统坐标</strong>
-        <span>点击地图取 CGCS2000 / WGS-84 坐标；点击船、无人机或机巢查看 ID。</span>
+      <div class="wn-map-viewnote">视野 115.844–115.889°E · 28.638–28.702°N · CGCS2000 / WGS-84</div>
+      <div v-if="connectionError" class="map-connection-state" role="status">
+        <strong>实时服务暂时断开</strong>
+        <span>地图仍可操作，业务要素等待服务恢复后自动重连。</span>
+      </div>
+      <details v-if="debugEnabled" class="map-pick-tool" aria-label="开发取点工具" @click.stop @dblclick.stop @mousedown.stop>
+        <summary>开发取点</summary>
         <code v-if="pickedPoint">{{ pickedPoint.lon.toFixed(7) }}, {{ pickedPoint.lat.toFixed(7) }}</code>
         <code v-else>尚未取点</code>
         <button type="button" :disabled="!pickedPoint" @click="copyPickedPoint">复制经纬度</button>
         <small v-if="copyStatus">{{ copyStatus }}</small>
-      </section>
-      <div v-if="tileStatus === 'fallback'" class="map-tile-state" role="status">离线航段底图已启用 · 船舶、机巢和航线可继续查看</div>
+      </details>
+      <div v-if="tileStatus === 'fallback'" class="map-tile-state" role="status">离线航段底图已启用</div>
       <div v-else-if="tileStatus === 'loading'" class="map-tile-state" role="status">正在加载天地图底图…</div>
     </div>
+    <div v-if="mapDataNotice" class="wn-map-notice" role="status">{{ mapDataNotice }}</div>
   </div>
 </template>
