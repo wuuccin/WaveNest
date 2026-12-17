@@ -184,6 +184,66 @@ window.DB = (function () {
 
   var orders = keyOrders.concat(gen);
 
+  /* ---------- 受理队列：服务航段预判 ---------- */
+  var acceptanceOrders = [
+    {
+      id: 'AD-24140', customer: '许先生', mid: 'M-2903', ship: '赣江货 188', weight: '调度核定中',
+      status: '等待受理', drone: '—', eta: '预计 23:05 入段', sla: '时间窗 45 min', slaMin: 45,
+      method: 'auto', handlers: '系统', records: 3, exception: false, created: '22:47',
+      acceptance: {
+        kind: 'later', position: '服务航段外 · 距入口 3.2 km', prediction: '预计 18 分钟后驶入',
+        etaIn: '23:05', wakeAt: '23:02', wakeAhead: '提前 3 分钟唤醒',
+        window: '订单时间窗 45 分钟', decision: '受理 · 进入等船队列',
+        trigger: '按预计驶入时刻 23:05 提前 3 分钟唤醒，届时重新判定',
+        lastCheck: '22:47:20', resolved: false
+      },
+      timeline: [
+        { t: '22:47:02', title: '订单创建', m: '船员端提交 · 位置与货物信息完整', s: 'done' },
+        { t: '22:47:20', title: '受理预判', m: '段外 · 预计 23:05 驶入 · 在订单时间窗内', s: 'done' },
+        { t: '23:02 计划', title: '提前唤醒', m: '到点重新判定船位', s: 'now' },
+        { t: '待判定', title: '重新判定并触发调度', m: '确认已入段则立即派单', s: '' }
+      ],
+      notes: [{ t: '22:47:20', who: '系统', act: '受理并加入等船队列', tag: '航段预判' }]
+    },
+    {
+      id: 'AD-24141', customer: '郭先生', mid: 'M-1145', ship: '赣江货 206', weight: '调度核定中',
+      status: '等待受理', drone: '—', eta: '等待人工复核', sla: '预测超出时间窗', slaMin: 0,
+      method: 'manual', handlers: '系统 / 陈', records: 3, exception: true, created: '22:49',
+      acceptance: {
+        kind: 'review', position: '服务航段外 · 距入口 16.8 km', prediction: '预计 95 分钟后驶入',
+        etaIn: '00:24', wakeAt: '—', wakeAhead: '驶入时刻晚于时间窗',
+        window: '订单时间窗 45 分钟', decision: '转人工 · 待判定',
+        trigger: '驶入时刻晚于时间窗，需人工判定受理或拒单',
+        lastCheck: '22:49:12', resolved: false, rejectReason: ''
+      },
+      timeline: [
+        { t: '22:49:02', title: '订单创建', m: '船员端提交 · 货物与位置信息完整', s: 'done' },
+        { t: '22:49:12', title: '受理预判', m: '预计 00:24 驶入 · 晚于 45 分钟时间窗', s: 'bad' },
+        { t: '待判定', title: '人工判定', m: '受理等待入段，或拒单并说明原因', s: 'now' }
+      ],
+      notes: [{ t: '22:49:12', who: '系统', act: '驶入时间过晚 · 转人工', tag: '超出时间窗' }]
+    },
+    {
+      id: 'AD-24142', customer: '何先生', mid: 'M-3320', ship: '外港货 516', weight: '调度核定中',
+      status: '等待受理', drone: '—', eta: '等待人工复核', sla: '预测不会驶入', slaMin: 0,
+      method: 'manual', handlers: '系统', records: 2, exception: true, created: '22:50',
+      acceptance: {
+        kind: 'review', position: '服务航段外 · 航向背离入口', prediction: '预测不会驶入服务航段',
+        etaIn: '—', wakeAt: '—', wakeAhead: '无驶入趋势',
+        window: '订单时间窗 45 分钟', decision: '转人工 · 待判定',
+        trigger: '不会驶入服务航段，需拒单或转人工处理',
+        lastCheck: '22:50:08', resolved: false, rejectReason: ''
+      },
+      timeline: [
+        { t: '22:50:02', title: '订单创建', m: '船员端提交', s: 'done' },
+        { t: '22:50:08', title: '受理预判', m: '不在服务航段且预测不会驶入', s: 'bad' },
+        { t: '待判定', title: '人工判定', m: '拒单并说明原因，或转人工持续跟进', s: 'now' }
+      ],
+      notes: [{ t: '22:50:08', who: '系统', act: '不会驶入 · 转人工判定', tag: '航段预判' }]
+    }
+  ];
+  orders = acceptanceOrders.concat(orders);
+
   /* ---------- 告警 ---------- */
   var alerts = [
     {

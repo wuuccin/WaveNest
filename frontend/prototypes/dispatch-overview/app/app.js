@@ -5,7 +5,7 @@
   'use strict';
 
   var DB = window.DB;
-  var LS = 'aerodrop-demo-v4';
+  var LS = 'aerodrop-demo-v5';
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 
@@ -38,7 +38,7 @@
   }
   function toneOf(status) {
     if (/已签收|已放行|通过|成功|可用/.test(status)) return 'g';
-    if (/异常|L3|故障|失败|驳回|取消/.test(status)) return 'r';
+    if (/异常|L3|故障|失败|驳回|取消|拒单|不予/.test(status)) return 'r';
     if (/待|悬停|等待|限飞|跳过|草稿/.test(status)) return 'a';
     if (/改派|放行|巡航|会合|任务|派单/.test(status)) return 'b';
     return 'd';
@@ -53,6 +53,7 @@
     audit: DB.audit.map(function (a) { return Object.assign({}, a); }),
     selDrone: 'D-07',
     selOrder: 'AD-24118',
+    selAcceptance: 'AD-24140',
     selAlert: 'AL-8821',
     alertDraft: { conclusion: '', note: '' },
     alertFilter: '全部',
@@ -69,9 +70,10 @@
   function persist() {
     try {
       localStorage.setItem(LS, JSON.stringify({
-        v: 4,
+        v: 5,
         orders: state.orders.map(function (o) {
-          return { id: o.id, status: o.status, drone: o.drone, records: o.records, notes: o.notes };
+          return { id: o.id, status: o.status, drone: o.drone, records: o.records, notes: o.notes,
+            acceptance: o.acceptance, timeline: o.timeline };
         }),
         alerts: state.alerts.map(function (a) { return { id: a.id, closed: a.closed, claim: a.claim, records: a.records }; }),
         flows: state.flows.map(function (f) { return { t: f.t, result: f.result }; }),
@@ -85,10 +87,13 @@
     if (!raw) return;
     var d;
     try { d = JSON.parse(raw); } catch (e) { return; }
-    if (!d || d.v !== 4) return;
+    if (!d || d.v !== 5) return;
     (d.orders || []).forEach(function (x) {
       var o = state.orders.filter(function (y) { return y.id === x.id; })[0];
-      if (o) { o.status = x.status; o.drone = x.drone; o.records = x.records; o.notes = x.notes || o.notes; }
+      if (o) {
+        o.status = x.status; o.drone = x.drone; o.records = x.records; o.notes = x.notes || o.notes;
+        o.acceptance = x.acceptance || o.acceptance; o.timeline = x.timeline || o.timeline;
+      }
     });
     (d.alerts || []).forEach(function (x) {
       var a = state.alerts.filter(function (y) { return y.id === x.id; })[0];
@@ -148,6 +153,7 @@
   /* ---------- 导航 ---------- */
   var NAV = [
     { id: 'overview', icon: 'gauge', label: '运行总览' },
+    { id: 'acceptance', icon: 'clock', label: '受理队列' },
     { id: 'alerts', icon: 'alert', label: '警告处理' },
     { id: 'orders', icon: 'receipt', label: '历史订单' },
     { id: 'records', icon: 'file-text', label: '处理记录' }
@@ -158,6 +164,19 @@
   function autoRunning() { return state.alerts.filter(function (a) { return !a.closed && a.auto; }).length; }
   function autoClosed() { return state.alerts.filter(function (a) { return a.closed && a.auto; }).length; }
   function pendingL3() { return state.alerts.filter(function (a) { return !a.closed && !a.auto && a.level === 'L3'; }); }
+
+  function pendingAcceptance() {
+    return state.orders.filter(function (o) {
+      return o.acceptance && !o.acceptance.resolved && o.status === '等待受理';
+    });
+  }
+  function curAcceptance() {
+    var list = pendingAcceptance();
+    return list.filter(function (o) { return o.id === state.selAcceptance; })[0] || list[0] || null;
+  }
+  function getAcceptance(id) {
+    return state.orders.filter(function (o) { return o.id === id && o.acceptance; })[0] || null;
+  }
 
   function inflightDrones() { return DB.drones.filter(function (d) { return /任务中|悬停|返航/.test(d.state); }); }
   function availableDrones() { return DB.drones.filter(function (d) { return d.state === '可用'; }); }
@@ -172,6 +191,7 @@
     NAV.forEach(function (n) {
       var b = '';
       if (n.id === 'alerts') { var c = openAlerts(); b = c ? '<span class="b">' + c + '</span>' : ''; }
+      if (n.id === 'acceptance') { var ac = pendingAcceptance().length; b = ac ? '<span class="b">' + ac + '</span>' : ''; }
       h += '<div class="nav-item' + (state.view === n.id ? ' on' : '') + '" data-act="go" data-view="' + n.id + '">' +
         ic(n.icon) + '<span class="lb">' + n.label + '</span>' + b + '</div>';
     });
@@ -806,6 +826,7 @@
   function renderView() {
     var map = {
       overview: viewOverview,
+      acceptance: viewAcceptance,
       alerts: viewAlerts,
       orders: viewOrders,
       records: viewRecords
@@ -836,7 +857,7 @@
         title: '使用说明（演示版）', icon: 'book', width: 600,
         body: '<p>这是一个<b>纯前端可交互原型</b>：所有按钮都有反馈，能落地的动作真实生效，需要后端的一律提示「待接入」。</p>' +
           '<div class="hr"></div>' +
-          '<p><b>真实生效：</b>告警认领与关单、派单确认与倒计时兜底、航前人工项拍照、双签校验（复核码 842176）、自动流水回滚、交接确认、订单检索与 CSV / 事故包导出、复制单号。</p>' +
+          '<p><b>真实生效：</b>受理队列船位复核与延后调度、告警认领与关单、中止接近双签校验、订单检索与 CSV 导出、处理记录查询与导出、复制单号。</p>' +
           '<p><b>待接入后端：</b>通知中心、列设置、单票报告、用户与权限、真实遥测推送。</p>' +
           '<p><b>快捷键：</b>⌘K / Ctrl+K 搜单 · Esc 关闭弹窗 · 总览 1/2/3 对应三个建议动作。</p>' +
           '<p class="tiny">演示数据保存在浏览器 localStorage，可点左下角「重置演示数据」恢复。</p>',
@@ -962,6 +983,84 @@
       state.ord.page = p; render();
     },
 
+    /* 受理队列 */
+    selAcceptance: function (el) { state.selAcceptance = el.dataset.id; render(); },
+    acceptanceRecheck: function (el) {
+      var o = getAcceptance(el.dataset.id);
+      if (!o || o.acceptance.resolved) return;
+      var a = o.acceptance;
+      a.lastCheck = hhmmss();
+      if (a.kind === 'later') {
+        a.resolved = true;
+        a.position = '服务航段内 · 到点唤醒后确认';
+        a.decision = '重新判定通过 · 受理并触发调度';
+        a.trigger = '已进入运力匹配';
+        o.status = '待派'; o.method = 'auto'; o.handlers = '系统'; o.eta = '调度中'; o.sla = '已受理';
+        o.records += 2;
+        o.timeline.forEach(function (n) { if (n.s === 'now') n.s = 'done'; });
+        o.timeline.push({ t: a.lastCheck, title: '到点唤醒 · 重新判定', m: '船位已进入服务航段', s: 'done' });
+        o.timeline.push({ t: a.lastCheck, title: '受理并触发调度', m: '已进入运力匹配', s: 'now' });
+        o.notes.push({ t: a.lastCheck, who: '系统', act: '唤醒后重新判定通过并触发调度', tag: '等船队列' });
+        addAudit('系统 · 受理规则', o.id, '唤醒后重新判定并触发调度', '已进入服务航段', '成功', '—');
+        persist(); render();
+        ok('已触发调度', o.id + ' 唤醒后确认已入段，订单转入待派。');
+      } else {
+        o.notes.push({ t: a.lastCheck, who: '陈', act: '重新判定 · 仍不满足受理条件', tag: '人工判定' });
+        o.records += 1;
+        addAudit('陈 · 调度员', o.id, '重新判定船位', a.prediction, '仍不满足', '—');
+        persist(); render();
+        pend('重新判定仍未通过', a.prediction + '；可转等船队列继续等待，或拒单并说明原因。');
+      }
+    },
+    acceptanceHold: function (el) {
+      var o = getAcceptance(el.dataset.id);
+      if (!o || o.acceptance.resolved) return;
+      var a = o.acceptance;
+      a.kind = 'later';
+      a.decision = '人工受理 · 进入等船队列';
+      a.wakeAhead = '人工设定 · 凌晨 00:20 唤醒';
+      a.wakeAt = '00:20';
+      a.trigger = '按人工设定时刻提前唤醒，届时重新判定';
+      o.method = 'mix'; o.handlers = '陈 / 系统'; o.records += 1;
+      o.timeline.push({ t: hhmmss(), title: '转入等船队列', m: '人工设定 00:20 唤醒后重新判定', s: 'now' });
+      o.notes.push({ t: hhmmss(), who: '陈', act: '转入等船队列并设定唤醒时刻', tag: '人工判定' });
+      addAudit('陈 · 调度员', o.id, '转入等船队列', '人工设定唤醒时刻 00:20', '通过', '—');
+      persist(); render();
+      ok('已转入等船队列', o.id + ' 将在 00:20 唤醒重新判定，确认入段后再派机。');
+    },
+    acceptanceReject: function (el) {
+      var o = getAcceptance(el.dataset.id);
+      if (!o || o.acceptance.resolved) return;
+      var reasons = ['船位不在服务航段，且不会驶入', '预计驶入时间晚于订单时间窗', '当前海况不满足安全投放条件', '其他原因'];
+      openModal({
+        title: '拒单 · 需说明原因', icon: 'x', tone: 'r', width: 520,
+        body: '<p>拒绝 <b class="mono">' + esc(o.id) + '</b>（' + esc(o.ship) + '）后，船员端会看到拒单状态与原因，订单不会分配机体。</p>' +
+          '<div class="lbl">拒单原因</div>' +
+          '<div class="stack" style="gap:6px">' + reasons.map(function (r, i) {
+            return '<label class="row" style="gap:8px;cursor:pointer"><input type="radio" name="rejReason" value="' + esc(r) + '"' + (i === 0 ? ' checked' : '') + '><span>' + esc(r) + '</span></label>';
+          }).join('') + '</div>' +
+          '<div class="field" style="margin-top:9px"><input id="rejNote" placeholder="补充说明（可选，会同步给船员端）"></div>',
+        footer: '<button class="btn ghost" data-act="closeModal">取消</button>' +
+          '<button class="btn dgr" data-act="doReject" data-id="' + o.id + '">确认拒单</button>'
+      });
+    },
+    doReject: function (el) {
+      var o = getAcceptance(el.dataset.id);
+      if (!o || o.acceptance.resolved) { closeModal(); return; }
+      var picked = document.querySelector('input[name="rejReason"]:checked');
+      var noteEl = $('#rejNote');
+      var reason = (picked ? picked.value : '船位不在服务航段') + (noteEl && noteEl.value.trim() ? '（' + noteEl.value.trim() + '）' : '');
+      o.acceptance.resolved = true;
+      o.acceptance.decision = '拒单 · 已说明原因';
+      o.acceptance.rejectReason = reason;
+      o.status = '已拒单'; o.records += 1;
+      o.timeline.push({ t: hhmmss(), title: '拒单', m: reason, s: 'bad' });
+      o.notes.push({ t: hhmmss(), who: '陈', act: '拒单并说明原因', tag: '拒单' });
+      addAudit('陈 · 调度员', o.id, '拒单并说明原因', reason, '成功', '—');
+      closeModal(); persist(); render();
+      ok('已拒单', o.id + ' 已拒单，原因已同步船员端，未分配机体。');
+    },
+
     confirmSign: function (el) {
       var input = $('#signCode');
       var v = input ? input.value.replace(/\s/g, '') : '';
@@ -1004,7 +1103,73 @@
   restore();
 
   /* ============================================================
-     03 处理记录
+     03 受理队列
+     ============================================================ */
+  function viewAcceptance() {
+    var list = pendingAcceptance();
+    var cur = curAcceptance();
+    var waiting = list.filter(function (o) { return o.acceptance.kind === 'later'; }).length;
+    var reviewing = list.length - waiting;
+
+    var h = '<div class="vhead"><div><h1>受理队列</h1><p>段内直接受理派单 · 段外进入等船队列并按预计驶入时刻提前唤醒重新判定 · 不满足则拒单或转人工</p></div>' +
+      '<div class="vacts"><button class="btn sm" data-act="refresh">' + ic('refresh') + ' 刷新</button></div></div>';
+    h += '<div class="kpis">' +
+      kpi('clock', '等船队列', String(waiting), '单', '预计在时间窗内驶入，到点唤醒重新判定') +
+      kpi('user', '待人工判定', String(reviewing), '单', '不会驶入或驶入时间太晚，需拒单或转人工') +
+    '</div>';
+
+    if (!list.length) {
+      return h + '<div class="panel"><div class="empty" style="padding:70px 0">' + ic('check') +
+        '<div>受理队列已清空<br><span class="tiny">新提交的段外订单会进入等船队列或待人工判定</span></div></div></div>';
+    }
+
+    h += '<div style="display:grid;grid-template-columns:360px minmax(0,1fr);gap:10px;min-height:0">' +
+      '<div class="panel"><div class="panel-h">' + ic('list') + '等船与待判定 <span class="n">' + list.length + '</span></div>' +
+        '<div class="panel-b"><div class="list">' + list.map(function (o) {
+          return '<div class="li ' + (o.acceptance.kind === 'later' ? 'a' : 'r') +
+            (cur && o.id === cur.id ? ' sel' : '') + '" data-act="selAcceptance" data-id="' + o.id + '">' +
+            '<div class="li-t">' + ic('ship') + '<b>' + esc(o.id) + '</b>' +
+              '<span class="tag ' + (o.acceptance.kind === 'later' ? 'a' : 'r') + ' sp">' +
+                (o.acceptance.kind === 'later' ? '等船队列' : '待人工') + '</span></div>' +
+            '<div class="li-m">' + esc(o.ship) + '<span class="dot"></span>' + esc(o.acceptance.prediction) + '</div>' +
+            '<div class="li-m">' + (o.acceptance.kind === 'later'
+              ? '唤醒 ' + esc(o.acceptance.wakeAt) + ' · ' + esc(o.acceptance.wakeAhead)
+              : esc(o.acceptance.decision)) + '</div></div>';
+        }).join('') + '</div></div></div>';
+
+    if (cur) {
+      var a = cur.acceptance;
+      h += '<div class="panel"><div class="panel-h">' + ic('navigation') + '受理判定 · <b>' + esc(cur.id) + '</b>' +
+        '<span class="n">' + esc(cur.ship) + '</span></div><div class="panel-b">' +
+        '<div class="row"><span class="tag ' + (a.kind === 'later' ? 'a' : 'r') + '">' +
+          (a.kind === 'later' ? '段外 · 预测在时间窗内驶入' : '段外 · 不会驶入或驶入过晚') + '</span>' +
+          '<span class="sp tiny mono">最近判定 ' + esc(a.lastCheck) + '</span></div>' +
+        '<div class="kv"><span class="k">当前船位</span><span class="v">' + esc(a.position) + '</span></div>' +
+        '<div class="kv"><span class="k">预计驶入</span><span class="v"><b class="mono">' + esc(a.etaIn || '—') + '</b> · ' + esc(a.prediction) + '</span></div>' +
+        '<div class="kv"><span class="k">唤醒安排</span><span class="v"><b class="mono">' + esc(a.wakeAt || '—') + '</b> · ' + esc(a.wakeAhead) + '</span></div>' +
+        '<div class="kv"><span class="k">订单时间窗</span><span class="v mono">' + esc(a.window) + '</span></div>' +
+        '<div class="kv"><span class="k">系统处理</span><span class="v"><b>' + esc(a.decision) + '</b></span></div>' +
+        '<div class="hit ' + (a.kind === 'later' ? 'a' : 'b') + '">' + ic('info') + '<div>' + esc(a.trigger) + '</div></div>' +
+        '<div class="sep"></div>' +
+        '<div class="lbl">' + ic('route') + '处理动作</div>' +
+        '<div class="row wrap" style="gap:7px">' +
+          '<button class="btn pri" data-act="acceptanceRecheck" data-id="' + cur.id + '">' + ic('refresh') + ' 重新判定</button>' +
+          (a.kind === 'review' ? '<button class="btn" data-act="acceptanceHold" data-id="' + cur.id + '">' + ic('clock') + ' 转等船队列</button>' : '') +
+          '<button class="btn dgr" data-act="acceptanceReject" data-id="' + cur.id + '">' + ic('x') + ' 拒单</button>' +
+        '</div>' +
+        '<div class="tiny" style="color:var(--muted)">等船队列订单到唤醒时刻重新判定船位：已入段则转待派并触发调度，仍未入段则继续等待或转人工。</div>' +
+        '<div class="sep"></div>' +
+        '<div class="lbl">' + ic('list') + '本单记录</div>' +
+        '<div class="tlx">' + cur.timeline.map(function (n) {
+          return '<div class="tl-node ' + (n.s || '') + '"><b>' + esc(n.title) + '</b><span class="t">' + esc(n.t) + '</span><div class="m">' + esc(n.m) + '</div></div>';
+        }).join('') + '</div>' +
+      '</div></div>';
+    }
+    return h + '</div>';
+  }
+
+  /* ============================================================
+     04 处理记录
      ============================================================ */
   function viewRecords() {
     var q = (state.auditQ || '').trim().toLowerCase();
@@ -1047,14 +1212,15 @@
   /* ============================================================
      04 历史订单
      ============================================================ */
-  var STATUS_TABS = ['全部', '进行中', '异常', '待派', '已完成', '已取消'];
+  var STATUS_TABS = ['全部', '进行中', '异常', '待派', '等待受理', '已完成', '已取消'];
   function matchStatus(o, k) {
     if (k === '全部') return true;
     if (k === '进行中') return /会合中|巡航中|待放行|已放行|已派单|等待接收|已改派/.test(o.status);
     if (k === '异常') return !!o.exception || /异常|挂起/.test(o.status);
     if (k === '待派') return /待派|待人工派单/.test(o.status);
+    if (k === '等待受理') return o.status === '等待受理';
     if (k === '已完成') return /已签收/.test(o.status);
-    if (k === '已取消') return /已取消/.test(o.status);
+    if (k === '已取消') return /已取消|已拒单|不予受理/.test(o.status);
     return true;
   }
   function filteredOrders() {

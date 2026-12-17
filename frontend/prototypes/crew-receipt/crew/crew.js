@@ -38,7 +38,11 @@
     form: { cat: '应急药具', item: '', qty: '1', note: '' },
     orders: [
       { id: 'AD-24118', time: '今日 23:10', content: '应急药品 · 碘伏棉棒', status: '即将到货', signer: '—', receipt: '—', cat: '应急药具', weight: '调度核定 5 kg', eta: '00:48', arrived: true },
-      { id: 'AD-24121', time: '今日 22:40', content: '米面粮油 · 大米 10 kg', status: '待调度', signer: '—', receipt: '—', cat: '生活用品', weight: '调度核定中', eta: '预计 06:20', arrived: false },
+      { id: 'AD-24121', time: '今日 22:40', content: '米面粮油 · 大米 10 kg', status: '等待受理', signer: '—', receipt: '—', cat: '生活用品', weight: '调度核定中', eta: '预计 18 分钟入段', arrived: false,
+        acceptance: { kind: 'later', title: '尚在段外 · 预测会驶入', prediction: '预计 18 分钟后驶入（23:05）', window: '在订单时间窗 45 分钟内', etaIn: '23:05', wakeAt: '23:02', trigger: '受理，进入等船队列；按预计驶入时刻提前唤醒，届时重新判定' } },
+      { id: 'AD-24119', time: '昨日 22:20', content: '生活用品 · 洗衣液 2 桶', status: '已拒单', signer: '—', receipt: '—', cat: '生活用品', weight: '—', eta: '已拒单', arrived: false,
+        acceptance: { kind: 'review', title: '不会驶入服务航段', prediction: '预测不会驶入服务航段', window: '不在订单时间窗内', etaIn: '—', wakeAt: '—', trigger: '拒单或转人工，并说明原因' },
+        rejectReason: '船位不在服务航段，且 45 分钟内不会驶入；建议驿站自取或等下次靠泊后再下单。' },
       { id: 'AD-24102', time: '昨日 21:48', content: '医用纱布 · 2 包', status: '已签收', signer: '王海生', receipt: 'RC-24102-01', cat: '应急药具', weight: '3 kg', eta: '已完成', arrived: false },
       { id: 'AD-24096', time: '昨日 18:20', content: '饮用水 · 550 ml × 12', status: '已签收', signer: '王海生', receipt: 'RC-24096-01', cat: '饮用水与食品', weight: '8 kg', eta: '已完成', arrived: false },
       { id: 'AD-24088', time: '前日 20:05', content: '方便食品 · 自热米饭', status: '已签收', signer: '王海生', receipt: 'RC-24088-01', cat: '饮用水与食品', weight: '8 kg', eta: '已完成', arrived: false }
@@ -71,6 +75,71 @@
     { name: '赣江货 206', mmsi: '413 860 206', type: '干散货船', dist: '0.6 km', head: '航向 28° · 0.8 kn', anchor: '锚位 B1', lat: '22°31.704′ N', lon: '113°52.402′ E' },
     { name: '赣江油 032', mmsi: '413 860 032', type: '油船', dist: '1.1 km', head: '锚泊 · 0.0 kn', anchor: '锚位 B2', lat: '22°32.011′ N', lon: '113°52.655′ E' }
   ];
+
+  /* ---------- 受理预判 ---------- */
+  function acceptanceFor(vessel) {
+    var mmsi = String(vessel && vessel.mmsi || vessel || '').replace(/\D/g, '');
+    if (mmsi === '413682940') {
+      return {
+        kind: 'now',
+        title: '已在服务航段内',
+        tone: 'g',
+        line: '当前船位已在服务航段 · 在订单时间窗内，提交后立即受理并调度。',
+        prediction: '当前已在服务航段',
+        window: '在订单时间窗内',
+        etaIn: '即刻',
+        wakeAt: '—',
+        trigger: '受理并触发调度'
+      };
+    }
+    if (mmsi === '413860188') {
+      return {
+        kind: 'later',
+        title: '尚在段外 · 预测会驶入',
+        tone: 'a',
+        line: '当前船位在服务航段外 · 预计 23:05 驶入，在订单时间窗内，进入等船队列，23:02 唤醒后重新判定。',
+        prediction: '预计 18 分钟后驶入（23:05）',
+        window: '在订单时间窗 45 分钟内',
+        etaIn: '23:05',
+        wakeAt: '23:02',
+        trigger: '受理，进入等船队列；按预计驶入时刻提前 3 分钟唤醒，届时重新判定'
+      };
+    }
+    if (mmsi === '413860206') {
+      return {
+        kind: 'review',
+        title: '驶入时间太晚',
+        tone: 'r',
+        line: '当前船位在服务航段外 · 预计 00:24 驶入，晚于订单时间窗，需人工判定。',
+        prediction: '预计 95 分钟后驶入（00:24）',
+        window: '晚于订单时间窗 45 分钟',
+        etaIn: '00:24',
+        wakeAt: '—',
+        trigger: '拒单或转人工，并说明原因'
+      };
+    }
+    return {
+      kind: 'review',
+      title: '不会驶入服务航段',
+      tone: 'r',
+      line: '当前船位在服务航段外 · 预测不会驶入，需人工判定。',
+      prediction: '预测不会驶入服务航段',
+      window: '不在订单时间窗内',
+      etaIn: '—',
+      wakeAt: '—',
+      trigger: '拒单或转人工，并说明原因'
+    };
+  }
+  function acceptanceCard(a, current) {
+    var toneClass = a.tone === 'a' ? ' warn' : a.tone === 'r' ? ' danger' : '';
+    var label = a.kind === 'now' ? '立即受理' : a.kind === 'later' ? '等船队列' : '待人工判定';
+    return '<div class="callout' + toneClass + '">' +
+      ic(a.kind === 'now' ? 'check' : a.kind === 'later' ? 'clock' : 'alert') +
+      '<div style="flex:1;min-width:0"><div class="row" style="gap:8px;align-items:flex-start">' +
+        '<b>' + (current ? '当前受理预判' : '受理预判') + '</b><span class="sp"></span>' +
+        '<span class="tag ' + a.tone + '">' + label + '</span></div>' +
+      '<div>' + esc(a.line) + '</div></div></div>';
+  }
 
   /* ---------- Toast / Modal ---------- */
   function toast(kind, title, msg) {
@@ -191,6 +260,7 @@
                   '<button class="btn sm" data-act="reloc">' + ic('refresh') + '刷新定位</button>' +
                   '<button class="btn sm" data-act="map">' + ic('map-pin') + '在地图查看</button>' +
                 '</div>' +
+                '<div style="margin-top:12px">' + acceptanceCard(acceptanceFor(v), false) + '</div>' +
               '</div>' +
               '<div class="loc-side">' +
                 '<div class="check">' +
@@ -227,6 +297,8 @@
           '<span>船舶信息与当前位置还没确认，确认后才能提交订单。</span>' +
           '<button class="btn sm pri" data-act="go-vessel">去确认</button></div>'
         : '') +
+
+      '<div style="margin:0 0 16px">' + acceptanceCard(acceptanceFor(v), true) + '</div>' +
 
       '<div class="grid2 order-grid">' +
         '<div class="card">' +
@@ -268,8 +340,12 @@
   }
 
   /* ---------- 3 我的订单 ---------- */
-  var ACTIVE = ['待调度', '即将到货', '已投放'];
+  var ACTIVE = ['等待受理', '待调度', '即将到货', '已投放'];
   function isActive(o) { return ACTIVE.indexOf(o.status) > -1; }
+  function orderTags(o) {
+    var tone = o.status === '已签收' ? 'g' : o.status === '即将到货' || o.status === '等待受理' ? 'a' : o.status === '已退回' || o.status === '已拒单' ? 'r' : 'd';
+    return '<span class="tag ' + tone + '">' + esc(o.status) + '</span>';
+  }
 
   function orders() {
     var activeList = S.orders.filter(isActive);
@@ -278,11 +354,23 @@
     var o = list.filter(function (x) { return x.id === S.selected; })[0] || list[0] || null;
     var emptyRow = '<div class="empty">' + ic(S.oTab === 'active' ? 'drone' : 'receipt') +
       (S.oTab === 'active' ? '当前没有配送中的订单' : '还没有历史订单') + '</div>';
+    var waitingAcceptance = o && o.status === '等待受理';
+    var waitingDispatch = o && o.status === '待调度';
+    var noDispatch = o && (waitingAcceptance || waitingDispatch || o.status === '已取消');
+    var acc = o && o.acceptance;
+    var acceptanceResult = !acc ? '' : o.status === '已取消' ? '订单已取消 · 未触发调度' : waitingAcceptance
+      ? (acc.kind === 'later' ? '等待入段后自动调度 · 未分配无人机' : '等待人工复核 · 未分配无人机')
+      : acc.kind === 'now' ? '已受理 · 立即触发调度'
+      : '未受理 · ' + (acc.kind === 'later' ? '等待入段后自动调度' : '需人工复核');
+    var dispatchText = !o ? '' : waitingAcceptance ? '未开始 · 未分配无人机'
+      : o.status === '已取消' ? '已取消 · 未分配无人机'
+      : waitingDispatch ? (acc && acc.kind === 'now' ? '已触发调度 · 等待分配机体' : '等待分配机体')
+      : 'D-07 · 航线已生成';
 
     var detail = o ? (
       '<div class="card panel-detail">' +
         '<div class="card-h">' + ic('package') + '<h2>' + o.id + '</h2><span class="sp"></span>' +
-          '<span class="tag ' + (o.status === '已签收' ? 'g' : o.status === '即将到货' ? 'a' : o.status === '已退回' ? 'r' : 'd') + '">' + o.status + '</span></div>' +
+          orderTags(o) + '</div>' +
         '<div class="card-b stack">' +
           '<div class="dinfo">' +
             '<div class="row small full" style="justify-content:space-between"><span class="muted">内容</span><b>' + esc(o.content) + '</b></div>' +
@@ -292,16 +380,19 @@
             '<div class="row small" style="justify-content:space-between"><span class="muted">签收人</span><span>' + o.signer + '</span></div>' +
             '<div class="row small" style="justify-content:space-between"><span class="muted">凭证</span><span class="mono">' + o.receipt + '</span></div>' +
           '</div>' +
+          (o.rejectReason ? '<div class="callout danger" style="padding:10px 12px">' + ic('x') + '<div><b>拒单原因</b><div class="small" style="margin-top:2px">' + esc(o.rejectReason) + '</div></div></div>' : '') +
           (o.edited ? '<div class="small faint">最近修改 ' + o.edited + '（船员改单）</div>' : '') +
           (o.feedback ? '<div class="callout" style="padding:10px 12px">' + ic('message-circle') + '<div><b>售后反馈 · ' + esc(o.feedback.type) + '</b><div class="small" style="margin-top:2px">' + esc(o.feedback.note) + '</div><div class="small faint" style="margin-top:4px">' + o.feedback.time + ' 已提交 · 调度处理中</div></div></div>' : '') +
           '<div class="hr"></div>' +
           '<div class="tl">' +
             '<div class="tl-item done"><b>已下单</b><span class="tm">' + o.time.replace('今日 ', '') + '</span><div>取货点 内港驿站 A2</div></div>' +
-            '<div class="tl-item ' + (o.status === '待调度' ? 'now' : 'done') + '"><b>调度分配</b><div>' + (o.status === '待调度' ? '等待分配机体' : 'D-07 · 航线已生成') + '</div></div>' +
-            '<div class="tl-item ' + (o.arrived ? (o.status === '已签收' ? 'done' : 'now') : '') + '"><b>抵达并投放</b><div>' + (o.arrived ? '左舷 A 区 · 触地释放' : (o.status === '待调度' ? '未开始' : '已投放')) + '</div></div>' +
+            (acc ? '<div class="tl-item ' + (waitingAcceptance ? 'now' : 'done') + '"><b>受理预判 · ' + esc(acc.title) + '</b><div>' + esc(acc.prediction) + ' · ' + esc(acceptanceResult) + '</div></div>' : '') +
+            (acc && acc.kind === 'later' && waitingAcceptance ? '<div class="tl-item"><b>等船队列 · ' + esc(acc.wakeAt) + ' 唤醒</b><div>按预计驶入时刻提前唤醒，届时重新判定</div></div>' : '') +
+            '<div class="tl-item ' + (waitingAcceptance || o.status === '已取消' ? '' : waitingDispatch ? 'now' : 'done') + '"><b>调度分配</b><div>' + dispatchText + '</div></div>' +
+            '<div class="tl-item ' + (o.arrived ? (o.status === '已签收' ? 'done' : 'now') : '') + '"><b>抵达并投放</b><div>' + (o.arrived ? '左舷 A 区 · 触地释放' : (noDispatch ? '未开始' : '已投放')) + '</div></div>' +
             '<div class="tl-item ' + (o.status === '已签收' ? 'done' : '') + '"><b>签收</b><div>' + (o.status === '已签收' ? o.signer + ' · ' + o.receipt : '待收货') + '</div></div>' +
           '</div>' +
-          (isActive(o) || o.status === '即将到货' || o.status === '已投放'
+          ((isActive(o) && !waitingAcceptance) || o.status === '即将到货' || o.status === '已投放'
             ? '<div class="row" style="gap:8px">' +
               (isActive(o) ? '<button class="btn" style="flex:1" data-act="map">' + ic('navigation') + '相对位置</button>' : '') +
               (o.status === '即将到货' || o.status === '已投放'
@@ -349,7 +440,7 @@
             list.map(function (x) {
               return '<tr class="' + (o && x.id === o.id ? 'sel' : '') + '" data-act="open-order" data-id="' + x.id + '">' +
                 '<td class="k">' + x.id + '</td><td>' + x.time + '</td><td>' + esc(x.content) + '</td>' +
-                '<td><span class="tag ' + (x.status === '已签收' ? 'g' : x.status === '即将到货' ? 'a' : x.status === '已退回' ? 'r' : 'd') + '">' + x.status + '</span></td>' +
+                '<td>' + orderTags(x) + '</td>' +
                 '<td class="mono">' + (S.oTab === 'active' ? x.eta : x.receipt) + '</td></tr>';
             }).join('') +
             '</tbody></table></div>'
@@ -456,6 +547,10 @@
   /* ---------- 地图弹层 ---------- */
   function mapModal(which) {
     var o = S.orders.filter(function (x) { return x.id === (which || S.selected); })[0] || S.orders[0];
+    if (o.status === '等待受理') {
+      toast('info', '尚未分配无人机', '受理完成并触发调度后，才能查看相对位置');
+      return;
+    }
     var body =
       '<div class="map-box">' +
         '<svg viewBox="0 0 620 330" preserveAspectRatio="xMidYMid slice" role="img" aria-label="船舶与无人机相对位置示意图">' +
@@ -594,7 +689,6 @@
       mapModal(); return;
     }
     if (a === 'go-receive') { closeModal(); switchView('receive'); return; }
-
     if (a === 'submit-order') {
       var iEl = $('#fItem'), qEl = $('#fQty'), noteEl = $('#fNote');
       var name = iEl ? iEl.value.trim() : S.form.item;
@@ -603,23 +697,33 @@
       S.form.item = name;
       if (qEl) S.form.qty = qEl.value.trim() || '1';
       if (noteEl) S.form.note = noteEl.value.trim();
-      if (qEl) S.form.qty = qEl.value.trim() || '1';
-      if (noteEl) S.form.note = noteEl.value.trim();
 
+      var acceptance = acceptanceFor(S.vessel);
+      var acceptedNow = acceptance.kind === 'now';
       var id = 'AD-' + (24126 + (S.orders.filter(function (o) { return o.id.indexOf('AD-2412') === 0 && Number(o.id.slice(3)) > 24125; }).length));
       var rec = {
         id: id, time: '今日 ' + now(),
         content: S.form.item + ' × ' + S.form.qty + ' 件',
-        status: '待调度', signer: '—', receipt: '—', cat: S.form.cat,
-        weight: '调度台核定中', eta: '预计 12 分钟', arrived: false
+        status: acceptedNow ? '待调度' : '等待受理', signer: '—', receipt: '—', cat: S.form.cat,
+        weight: '调度台核定中', eta: acceptedNow ? '预计 12 分钟' : acceptance.kind === 'later' ? '预计 18 分钟入段' : '等待人工复核', arrived: false,
+        acceptance: acceptance, ship: S.vessel.name
       };
       S.orders.unshift(rec); S.selected = id; S.oTab = 'active';
-      modal('下单成功', '<p>订单 <b class="mono">' + id + '</b> 已提交，调度正在分配机体。</p>' +
+      var submitMessage = acceptedNow ? '已受理，并立即触发调度。'
+        : acceptance.kind === 'later' ? '已受理并进入等船队列，预计 ' + acceptance.etaIn + ' 驶入，' + acceptance.wakeAt + ' 唤醒重新判定；当前不分配无人机。'
+        : '需人工判定，可能拒单并说明原因；当前不分配无人机。';
+      modal(acceptedNow ? '订单已受理' : '订单已提交 · 等待受理',
+        '<p>订单 <b class="mono">' + id + '</b> ' + submitMessage + '</p>' +
         '<div class="tl"><div class="tl-item done"><b>已提交</b><span class="tm">' + now() + '</span><div>取货点 内港驿站 A2</div></div>' +
-        '<div class="tl-item now"><b>等待调度分配</b><div>通常 1–3 分钟内响应</div></div></div>' +
-        '<p class="small faint">起飞、接近、投放都会推送到「我的订单」，也可以随时点开位置查看相对距离。</p>',
-        '<button class="btn pri" data-act="go-orders">查看订单</button><button class="btn" data-act="map-order">看位置</button>', 'check');
-      toast('ok', '下单成功 · ' + id, '预计 12 分钟内送达');
+        '<div class="tl-item ' + (acceptedNow ? 'done' : 'now') + '"><b>受理预判 · ' + esc(acceptance.title) + '</b>' +
+        '<div>' + esc(acceptance.prediction) + ' · ' + (acceptedNow ? '已受理并立即触发调度' : acceptance.kind === 'later' ? '等待入段后自动调度' : '等待人工复核') + '</div></div>' +
+        (acceptedNow ? '<div class="tl-item now"><b>调度分配</b><div>已触发调度，等待分配机体</div></div>' : '') + '</div>' +
+        '<p class="small faint">' + (acceptedNow ? '起飞、接近、投放都会推送到「我的订单」。' : '可在「我的订单」修改或取消；受理完成前不会分配无人机。') + '</p>',
+        '<button class="btn pri" data-act="go-orders">查看订单</button>' + (acceptedNow ? '<button class="btn" data-act="map-order">看位置</button>' : ''),
+        acceptedNow ? 'check' : 'clock');
+      toast(acceptedNow ? 'ok' : 'pend',
+        (acceptedNow ? '已受理并立即触发调度 · ' : acceptance.kind === 'later' ? '已进入等船队列 · ' : '待人工判定 · ') + id,
+        acceptedNow ? '订单状态：待调度' : submitMessage);
       return;
     }
     if (a === 'go-orders') { closeModal(); switchView('orders'); return; }
@@ -719,7 +823,7 @@
     if (a === 'cancel-order') {
       var co = S.orders.filter(function (x) { return x.id === S.selected; })[0];
       if (!co) return;
-      if (co.status !== '待调度') {
+      if (co.status !== '待调度' && co.status !== '等待受理') {
         modal('现在不能直接取消', '<p>无人机已<b>起飞或接近</b>，直接取消会造成空返风险。请先联系调度，由调度决定是否中止。</p>',
           '<button class="btn" data-act="close">知道了</button><button class="btn pri" data-act="call">联系调度</button>', 'alert');
         return;
