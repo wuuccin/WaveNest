@@ -64,6 +64,18 @@ class TelemetryTaskStateServiceTest {
     }
 
     @Test
+    void unreadyCargoPreventsTakeoffPublication() {
+        Fixture fixture = new Fixture(TaskStatus.DISPATCHED);
+        fixture.goods.setStatus(GoodsStatus.NOT_READY.getValue());
+        var context = context();
+        var measurement = new FlightTracker().measure(state(), context.route(), context.landing(), false);
+        assertThrows(IllegalStateException.class, () -> fixture.service.onTelemetry(state(), context, measurement));
+        assertTrue(fixture.logs.isEmpty());
+        assertTrue(fixture.published.isEmpty());
+        assertEquals(0, fixture.droneWrites);
+    }
+
+    @Test
     void missingMeasurementDoesNotInventEta() {
         Fixture fixture = new Fixture(TaskStatus.DISPATCHED);
         assertNull(fixture.service.onTelemetry(state(), context(), null));
@@ -149,8 +161,12 @@ class TelemetryTaskStateServiceTest {
             GoodsMapper cargo = proxy(GoodsMapper.class, (method, args) -> {
                 if (method.equals("selectList")) return List.of(goods);
                 if (method.equals("update")) {
-                    goods.setStatus(GoodsStatus.READY.getValue().equals(goods.getStatus())
-                            ? GoodsStatus.LOADED.getValue() : GoodsStatus.DELIVERED.getValue());
+                    if (status == TaskStatus.DISPATCHED) {
+                        if (!GoodsStatus.READY.getValue().equals(goods.getStatus())) return 0;
+                        goods.setStatus(GoodsStatus.LOADED.getValue());
+                    } else {
+                        goods.setStatus(GoodsStatus.DELIVERED.getValue());
+                    }
                     return 1;
                 }
                 throw new UnsupportedOperationException(method);
