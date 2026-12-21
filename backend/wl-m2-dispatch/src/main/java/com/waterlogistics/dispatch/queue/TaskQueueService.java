@@ -338,6 +338,17 @@ public class TaskQueueService {
         recordDeliveryReceipt(order);
         if (current == OrderStatus.HANDOVER) {
             transition(order, OrderStatus.HANDOVER, OrderStatus.RETURNING, "投放回执-交接完成", null);
+            // 回执先推进订单时，定时推进器会跳过返航步骤。保留失联、迫降等异常机态。
+            if (droneMapper != null && order.getDroneId() != null) {
+                int updated = droneMapper.update(null, Wrappers.<DroneEntity>lambdaUpdate()
+                        .eq(DroneEntity::getDroneId, order.getDroneId())
+                        .eq(DroneEntity::getStatus, "执行任务中")
+                        .set(DroneEntity::getStatus, "返航中")
+                        .set(DroneEntity::getPositionType, "空中"));
+                if (updated == 0) {
+                    log.warn("投放确认时无人机未处于执行任务中，保留原状态：droneId={}", order.getDroneId());
+                }
+            }
         }
         // 时间兜底先到（当前已在返航中）：只补凭证，不改订单态，等下一拍推进
     }

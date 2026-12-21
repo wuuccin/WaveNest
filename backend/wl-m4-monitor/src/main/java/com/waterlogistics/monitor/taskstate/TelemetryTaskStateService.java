@@ -69,7 +69,6 @@ public class TelemetryTaskStateService {
 
         if (current == TaskStatus.DISPATCHED && state.geometryUsable()) {
             transition(order, TaskStatus.DISPATCHED, TaskStatus.OUTBOUND, state.timestamp(), "遥测确认起飞");
-            markCargoLoaded(order);
             current = TaskStatus.OUTBOUND;
         }
         if (current != TaskStatus.OUTBOUND) return null;
@@ -91,18 +90,15 @@ public class TelemetryTaskStateService {
         return eta;
     }
 
-    /**
-     * 真实遥测确认起飞时，把仍在货巢待装的货物绑定到执行机。
-     * M2 的时间推进器也执行同一幂等更新；这里补齐 M4 直接确认起飞的主链，
-     * 使后续的落巢回收与投放回执拥有合法的货物前态。
-     */
+    /** 遥测先确认起飞时，订单的状态变更和货物的装机操作必须在同一事务中成功。 */
     private void markCargoLoaded(OrderTaskEntity order) {
-        goods.update(null, new UpdateWrapper<GoodsEntity>()
+        int loaded = goods.update(null, new UpdateWrapper<GoodsEntity>()
                 .eq("order_id", order.getOrderId())
                 .eq("status", GoodsStatus.READY.getValue())
                 .set("status", GoodsStatus.LOADED.getValue())
                 .set("drone_id", order.getDroneId())
                 .set("location", "空中"));
+        if (loaded != 1) throw new IllegalStateException("遥测起飞时货物装机失败：" + order.getOrderId());
     }
 
     public FlightProgress latestProgress(String orderId) {
@@ -158,6 +154,9 @@ public class TelemetryTaskStateService {
                 .eq("status", from.getValue())
                 .set("status", to.getValue()));
         if (updated != 1) throw new IllegalStateException("订单状态并发变更，任务流转已回滚");
+        if (from == TaskStatus.DISPATCHED && to == TaskStatus.OUTBOUND) {
+            markCargoLoaded(order);
+        }
         TaskLogEntity log = new TaskLogEntity();
         log.setOrderId(order.getOrderId());
         log.setOpType(operation);

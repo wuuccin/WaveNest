@@ -1,6 +1,15 @@
 package com.waterlogistics.app;
 
 import com.waterlogistics.contract.mq.AisMessage;
+import com.waterlogistics.contract.mq.UavTelemetry;
+import com.waterlogistics.algo.measurement.Geo;
+import com.waterlogistics.algo.measurement.RouteMeasurement;
+import com.waterlogistics.algo.measurement.TelemetryState;
+import com.waterlogistics.monitor.taskstate.TelemetryTaskStateService;
+import com.waterlogistics.monitor.track.FlightContextProvider;
+import com.waterlogistics.monitor.track.FlightTracker;
+import com.waterlogistics.storage.entity.DroneEntity;
+import com.waterlogistics.storage.repository.DroneMapper;
 import com.waterlogistics.contract.order.OrderView;
 import com.waterlogistics.contract.rest.DispatchGate;
 import com.waterlogistics.contract.rest.GateSource;
@@ -81,6 +90,52 @@ class SmokeM6M2Test {
     private CargoReadyService cargoReadyService;
     @Autowired
     private CargoGateWaker cargoGateWaker;
+
+    @Test
+    void confirmDeliveryAfterTelemetryTakeoff(@Autowired TelemetryTaskStateService telemetry,
+                                               @Autowired DroneMapper drones) {
+        String id = java.util.UUID.randomUUID().toString();
+        String droneId = "UAV-" + id;
+        DroneEntity drone = new DroneEntity();
+        drone.setDroneId(droneId);
+        drone.setHomeNestId("NEST-01");
+        drone.setStatus("已预占");
+        drones.insert(drone);
+        OrderTaskEntity order = new OrderTaskEntity();
+        order.setOrderId(id);
+        order.setShipMmsi("900000004");
+        order.setCreateTime(LocalDateTime.now());
+        order.setStatus(OrderStatus.DISPATCHED.getValue());
+        order.setDroneId(droneId);
+        orderTaskMapper.insert(order);
+        GoodsEntity cargo = new GoodsEntity();
+        cargo.setGoodsId("G-" + id);
+        cargo.setOrderId(id);
+        cargo.setStatus(GoodsStatus.READY.getValue());
+        goodsMapper.insert(cargo);
+
+        var state = new TelemetryState(new UavTelemetry(droneId, 115.86, 28.665, 100, 10, 80, 0,
+                System.currentTimeMillis()), "observed", false, "good", List.of(), null, null, "WGS-84", Map.of());
+        var end = new Geo.Point(115.86, 28.69);
+        var route = new RouteMeasurement.Route(id, 1, List.of(new Geo.Point(115.86, 28.64), end));
+        var landing = new RouteMeasurement.Landing("会面点", id, end, 1, 1);
+        telemetry.onTelemetry(state, new FlightContextProvider.FlightContext(id, "去程", route, landing),
+                new FlightTracker().measure(state, route, landing, false));
+        assertThat(orderTaskMapper.selectById(id).getStatus()).isEqualTo(OrderStatus.OUTBOUND.getValue());
+        GoodsEntity loaded = goodsMapper.selectById(cargo.getGoodsId());
+        assertThat(loaded.getStatus()).isEqualTo(GoodsStatus.LOADED.getValue());
+        assertThat(loaded.getDroneId()).isEqualTo(droneId);
+        assertThat(drones.selectById(droneId).getStatus()).isEqualTo("执行任务中");
+
+        // 模拟订单已经到达会面点，让回执先于定时推进器触发返航。
+        OrderTaskEntity outbound = orderTaskMapper.selectById(id);
+        outbound.setStatus(OrderStatus.HANDOVER.getValue());
+        orderTaskMapper.updateById(outbound);
+        taskQueueService.markHandoverDone(id);
+        assertThat(orderTaskMapper.selectById(id).getStatus()).isEqualTo(OrderStatus.RETURNING.getValue());
+        assertThat(goodsMapper.selectById(cargo.getGoodsId()).getStatus()).isEqualTo(GoodsStatus.DELIVERED.getValue());
+        assertThat(drones.selectById(droneId).getStatus()).isEqualTo("返航中");
+    }
 
     /** 判据：sys_param 有行、关键键可读（含 M6 新增两键）；2026-10-18 改按键断言，不锁总数 */
     @Test
